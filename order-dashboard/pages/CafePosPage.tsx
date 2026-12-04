@@ -16,6 +16,7 @@ import {
   CreditCardIcon,
   Cancel01Icon,
   PlusSignIcon,
+  Edit02Icon,
 } from "hugeicons-react";
 import VegBadge from "../components/VegBadge";
 import {
@@ -203,15 +204,57 @@ export default function CafePosPage() {
     getCustomer(customerId).then(setSelectedCustomer);
   }, [customerId]);
 
-  function openConfigure(item) {
+  // editingLine, when passed, pre-fills the sheet from an existing cart line
+  // (reopened from the cart side) instead of starting fresh — addConfiguredToCart
+  // then updates that line in place rather than appending a new one.
+  function openConfigure(item, editingLine = null) {
     if (!item.available) return;
     setShowPresetSuggestions(false);
+    const variant = editingLine
+      ? item.variants.find((v) => editingLine.name === `${item.name} (${v.name})`) ?? null
+      : item.variants[0] ?? null;
     setConfiguring({
       item,
-      variant: item.variants[0] ?? null,
-      addons: [],
-      qty: 1,
-      notes: "",
+      variant,
+      addons: editingLine ? editingLine.addons : [],
+      qty: editingLine ? editingLine.qty : 1,
+      notes: editingLine ? editingLine.notes : "",
+      editingLineId: editingLine ? editingLine.id : null,
+    });
+  }
+
+  // The item card's "+" — adds straight to the cart with the item's first
+  // variant (if any) and no add-ons, merging into a matching existing line
+  // instead of piling up duplicates on repeated taps. Variant/add-ons can
+  // still be set afterwards from the cart side (see the cart line's edit
+  // button below), which is what openConfigure(item, editingLine) is for.
+  function quickAddToCart(item, e) {
+    e.stopPropagation();
+    if (!item.available) return;
+    const variant = item.variants[0] ?? null;
+    const unitPrice = variant ? variant.price : item.price;
+    const name = variant ? `${item.name} (${variant.name})` : item.name;
+    setCart((prev) => {
+      const idx = prev.findIndex(
+        (l) => l.itemId === item._id && l.name === name && l.addons.length === 0 && !l.notes && !l.isFreeOffer
+      );
+      if (idx !== -1) {
+        return prev.map((l, i) => (i === idx ? { ...l, qty: l.qty + 1 } : l));
+      }
+      return [
+        ...prev,
+        {
+          id: `${item._id}-${Date.now()}`,
+          itemId: item._id,
+          name,
+          category: item.category,
+          unitPrice,
+          qty: 1,
+          addons: [],
+          notes: "",
+          tax: item.tax ?? 0,
+        },
+      ];
     });
   }
 
@@ -227,22 +270,29 @@ export default function CafePosPage() {
 
   function addConfiguredToCart() {
     if (!configuring) return;
-    const { item, variant, addons, qty, notes } = configuring;
+    const { item, variant, addons, qty, notes, editingLineId } = configuring;
     const unitPrice = variant ? variant.price : item.price;
-    setCart((prev) => [
-      ...prev,
-      {
-        id: `${item._id}-${Date.now()}`,
-        itemId: item._id,
-        name: variant ? `${item.name} (${variant.name})` : item.name,
-        category: item.category,
-        unitPrice,
-        qty,
-        addons,
-        notes,
-        tax: item.tax ?? 0,
-      },
-    ]);
+    const name = variant ? `${item.name} (${variant.name})` : item.name;
+    if (editingLineId) {
+      setCart((prev) =>
+        prev.map((l) => (l.id === editingLineId ? { ...l, name, unitPrice, qty, addons, notes } : l))
+      );
+    } else {
+      setCart((prev) => [
+        ...prev,
+        {
+          id: `${item._id}-${Date.now()}`,
+          itemId: item._id,
+          name,
+          category: item.category,
+          unitPrice,
+          qty,
+          addons,
+          notes,
+          tax: item.tax ?? 0,
+        },
+      ]);
+    }
     setConfiguring(null);
   }
 
@@ -595,14 +645,16 @@ export default function CafePosPage() {
               ))}
             {!itemsLoading &&
               items.map((item) => (
-                <button
+                <div
                   key={item._id}
-                  type="button"
-                  disabled={!item.available}
+                  role="button"
+                  tabIndex={item.available ? 0 : -1}
+                  aria-disabled={!item.available}
                   onClick={() => openConfigure(item)}
-                  className={`flex gap-3 rounded-xl border p-3 text-left transition-colors ${
+                  onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && openConfigure(item)}
+                  className={`relative flex gap-3 rounded-xl border p-3 text-left transition-colors ${
                     item.available
-                      ? "border-(--color-border) hover:border-(--color-accent)"
+                      ? "cursor-pointer border-(--color-border) hover:border-(--color-accent)"
                       : "cursor-not-allowed border-(--color-border) opacity-50"
                   }`}
                 >
@@ -627,7 +679,17 @@ export default function CafePosPage() {
                       <div className="mt-1 text-[10px] font-medium text-red-500">Out of Stock</div>
                     )}
                   </div>
-                </button>
+                  {item.available && (
+                    <button
+                      type="button"
+                      onClick={(e) => quickAddToCart(item, e)}
+                      title="Add to cart"
+                      className="absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-(--color-accent) text-white shadow-sm transition-transform hover:scale-105"
+                    >
+                      <PlusSignIcon size={15} strokeWidth={2} />
+                    </button>
+                  )}
+                </div>
               ))}
             {!itemsLoading && items.length === 0 && (
               <div className="col-span-full py-8 text-center text-sm text-(--color-text-muted)">
@@ -763,7 +825,7 @@ export default function CafePosPage() {
                 onClick={addConfiguredToCart}
                 className="flex-1 rounded-md bg-(--color-accent) py-2 text-sm font-medium text-white"
               >
-                Add to Cart
+                {configuring.editingLineId ? "Save Changes" : "Add to Cart"}
               </button>
             </div>
           </div>
@@ -888,13 +950,30 @@ export default function CafePosPage() {
                           </div>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => removeLine(line.id)}
-                        className="flex h-6 w-6 items-center justify-center rounded-md text-(--color-text-muted) transition-colors hover:bg-red-500/10 hover:text-red-500"
-                      >
-                        <Delete02Icon size={14} strokeWidth={1.8} />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        {!line.isFreeOffer &&
+                          ((allItemsById[line.itemId]?.variants.length ?? 0) > 0 ||
+                            (allItemsById[line.itemId]?.addons.length ?? 0) > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const item = allItemsById[line.itemId];
+                                if (item) openConfigure(item, line);
+                              }}
+                              title="Edit variant / add-ons"
+                              className="flex h-6 w-6 items-center justify-center rounded-md text-(--color-text-muted) transition-colors hover:bg-black/5 hover:text-(--color-text) dark:hover:bg-white/10"
+                            >
+                              <Edit02Icon size={13} strokeWidth={1.8} />
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          onClick={() => removeLine(line.id)}
+                          className="flex h-6 w-6 items-center justify-center rounded-md text-(--color-text-muted) transition-colors hover:bg-red-500/10 hover:text-red-500"
+                        >
+                          <Delete02Icon size={14} strokeWidth={1.8} />
+                        </button>
+                      </div>
                     </div>
                     <div className="mt-2 flex items-center justify-between">
                       <div className="flex items-center gap-2">
